@@ -78,7 +78,7 @@ index.html
 <script>
   const API = 'https://script.google.com/macros/s/AKfycbwjRrZqs0XHFISQoIV6ewMN8NPKPPyau6P5B2KgkwUoXnD8RdmF2z3lg5_3TNdpkCmy_Q/exec';
   const MAX = 10;
-  const SIZE = 1600;
+  const SIZE = 1280;
   const DB_NAME = 'kk_camera';
   const STORE = 'queue';
 
@@ -383,7 +383,7 @@ index.html
       if (!b) { msg('撮影に失敗しました。もう一度押してください。', 'err'); return; }
       shots.push({ blob: b, url: URL.createObjectURL(b), t: Date.now() });
       render();
-    }, 'image/jpeg', 0.85);
+    }, 'image/jpeg', 0.75);
   };
 
   function render() {
