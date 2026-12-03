@@ -1,11 +1,8 @@
-
-index.html
-100%
 <!DOCTYPE html>
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="幸華堂カメラ">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
@@ -21,9 +18,11 @@ index.html
   #queue.busy { color: #f2cc60; }
   #queue.fail { color: #ff7b72; }
   #queue button { flex-shrink: 0; display: none; background: #c62828; border: 0; color: #fff; border-radius: 8px; padding: 6px 10px; font-size: 13px; }
-  #wrap { position: relative; width: 100vw; height: 100vw; max-width: 600px; max-height: 600px; margin: 0 auto; overflow: hidden; background: #111; }
-  video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  #wrap { position: relative; width: 100vw; height: 100vw; max-width: 600px; max-height: 600px; margin: 0 auto; overflow: hidden; background: #111; touch-action: none; }
+  video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform-origin: 50% 50%; }
   #flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; transition: opacity .15s; }
+  #zoomLabel { position: absolute; top: 8px; right: 8px; background: rgba(0,0,0,.55); color: #fff; font-size: 14px; font-weight: 700; padding: 4px 10px; border-radius: 12px; pointer-events: none; }
+  #zoomHint { position: absolute; bottom: 8px; left: 0; right: 0; text-align: center; font-size: 12px; color: rgba(255,255,255,.75); text-shadow: 0 1px 2px #000; pointer-events: none; }
   #bar { display: flex; align-items: center; justify-content: space-between; padding: 12px 20px; }
   #count { width: 84px; font-size: 18px; }
   #shutter { width: 76px; height: 76px; border-radius: 50%; border: 5px solid #888; background: #fff; }
@@ -65,7 +64,12 @@ index.html
     <button id="toSetup">設定</button>
   </header>
   <div id="queue" class="idle"><span id="qText">送信待ちはありません</span><button id="qRetry">今すぐ再送信</button></div>
-  <div id="wrap"><video id="v" autoplay playsinline muted></video><div id="flash"></div></div>
+  <div id="wrap">
+    <video id="v" autoplay playsinline muted></video>
+    <div id="flash"></div>
+    <div id="zoomLabel">1.0×</div>
+    <div id="zoomHint">2本指でズーム／ダブルタップで1倍</div>
+  </div>
   <div id="bar">
     <span id="count">0 / 10枚</span>
     <button id="shutter" aria-label="シャッター"></button>
@@ -79,6 +83,8 @@ index.html
   const API = 'https://script.google.com/macros/s/AKfycbwjRrZqs0XHFISQoIV6ewMN8NPKPPyau6P5B2KgkwUoXnD8RdmF2z3lg5_3TNdpkCmy_Q/exec';
   const MAX = 10;
   const SIZE = 1280;
+  const QUALITY = 0.75;
+  const MAX_ZOOM = 3;
   const DB_NAME = 'kk_camera';
   const STORE = 'queue';
 
@@ -105,7 +111,7 @@ index.html
   }
 
   function blobToDataURL(b) {
-    if (typeof b === 'string') return Promise.resolve(b); // 旧版で保存した送信待ち
+    if (typeof b === 'string') return Promise.resolve(b);
     return new Promise(function (resolve, reject) {
       const r = new FileReader();
       r.onload = function () { resolve(r.result); };
@@ -131,7 +137,52 @@ index.html
     }
   }
 
-  /* ---------- 送信待ちの保管（iPhone内） ---------- */
+  /* ---------- ズーム（2本指で拡大・縮小、ダブルタップで1倍） ---------- */
+  let zoom = 1;
+  let pinchStartDist = 0;
+  let pinchStartZoom = 1;
+  let lastTap = 0;
+
+  function setZoom(z) {
+    zoom = Math.min(MAX_ZOOM, Math.max(1, z));
+    v.style.transform = 'scale(' + zoom + ')';
+    $('zoomLabel').textContent = zoom.toFixed(1) + '×';
+  }
+
+  function dist(t) {
+    const dx = t[0].clientX - t[1].clientX;
+    const dy = t[0].clientY - t[1].clientY;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
+  const wrap = $('wrap');
+  wrap.addEventListener('touchstart', function (e) {
+    if (e.touches.length === 2) {
+      pinchStartDist = dist(e.touches);
+      pinchStartZoom = zoom;
+      e.preventDefault();
+    } else if (e.touches.length === 1) {
+      const now = Date.now();
+      if (now - lastTap < 300) { setZoom(1); e.preventDefault(); }
+      lastTap = now;
+    }
+  }, { passive: false });
+
+  wrap.addEventListener('touchmove', function (e) {
+    if (e.touches.length === 2 && pinchStartDist > 0) {
+      setZoom(pinchStartZoom * dist(e.touches) / pinchStartDist);
+      e.preventDefault();
+    }
+  }, { passive: false });
+
+  wrap.addEventListener('touchend', function (e) {
+    if (e.touches.length < 2) pinchStartDist = 0;
+  });
+
+  // Safariでページ全体が拡大されるのを防ぐ
+  document.addEventListener('gesturestart', function (e) { e.preventDefault(); });
+
+  /* ---------- 送信待ちの保管（端末内） ---------- */
   let db = null;
   let useMem = false;
   let memQueue = [];
@@ -238,7 +289,7 @@ index.html
         $('qText').textContent = '送信中… 残り ' + pendingCount + '件' + s.text;
         btn.style.display = 'none';
       }
-      if (s.nearFull) msg('iPhoneの保存容量が少なくなっています。電波の良い場所で送信が進むまで、撮影を控えてください。', 'err');
+      if (s.nearFull) msg('端末の保存容量が少なくなっています。電波の良い場所で送信が進むまで、撮影を控えてください。', 'err');
     }
     updateWake();
   }
@@ -326,11 +377,12 @@ index.html
       });
       v.srcObject = stream;
       await v.play();
+      setZoom(zoom);
       if (!shots.length) msg(useMem
         ? '撮影できます。※この端末では一時保存が使えないため、送信が終わるまで画面を閉じないでください。'
         : '撮影できます。最大10枚まで撮れます。', useMem ? 'err' : '');
     } catch (e) {
-      msg('カメラを起動できませんでした（' + e.name + '）。iPhoneの設定でSafariのカメラを「許可」にしてください。', 'err');
+      msg('カメラを起動できませんでした（' + e.name + '）。端末の設定でブラウザのカメラを「許可」にしてください。', 'err');
     }
   }
 
@@ -362,19 +414,23 @@ index.html
     $('who').textContent = '担当：' + (load('kk_name') || load('kk_staff')) + '　本日 ' + todayCount() + '件';
   }
 
-  /* ---------- 撮影 ---------- */
+  /* ---------- 撮影（画面に映っている範囲＝保存する範囲） ---------- */
   let capturing = false;
   $('shutter').onclick = function () {
     if (capturing || shots.length >= MAX) return;
     const w = v.videoWidth, h = v.videoHeight;
     if (!w) return;
     capturing = true;
-    const side = Math.min(w, h);
-    const out = Math.min(SIZE, side);
+    const side = Math.min(w, h) / zoom;          // ズーム分だけ中央を小さく切り抜く
+    const sx = (w - side) / 2;
+    const sy = (h - side) / 2;
+    const out = SIZE;
     const c = document.createElement('canvas');
     c.width = out;
     c.height = out;
-    c.getContext('2d').drawImage(v, (w - side) / 2, (h - side) / 2, side, side, 0, 0, out, out);
+    const ctx = c.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(v, sx, sy, side, side, 0, 0, out, out);
     const f = $('flash');
     f.style.opacity = '0.7';
     setTimeout(function () { f.style.opacity = '0'; }, 80);
@@ -383,7 +439,7 @@ index.html
       if (!b) { msg('撮影に失敗しました。もう一度押してください。', 'err'); return; }
       shots.push({ blob: b, url: URL.createObjectURL(b), t: Date.now() });
       render();
-    }, 'image/jpeg', 0.75);
+    }, 'image/jpeg', QUALITY);
   };
 
   function render() {
@@ -433,7 +489,7 @@ index.html
     } catch (e) {
       const full = e && (e.name === 'QuotaExceededError' || /quota/i.test(String(e.message)));
       msg(full
-        ? 'iPhoneの保存容量がいっぱいです。この商品の写真は残っています。電波の良い場所で送信が進んでから、もう一度「保存して次へ」を押してください。'
+        ? '端末の保存容量がいっぱいです。この商品の写真は残っています。電波の良い場所で送信が進んでから、もう一度「保存して次へ」を押してください。'
         : '端末への一時保存に失敗しました：' + (e && e.message ? e.message : e), 'err');
       $('save').disabled = false;
       return;
@@ -464,4 +520,3 @@ index.html
 </script>
 </body>
 </html>
-1 / 7 ページ
