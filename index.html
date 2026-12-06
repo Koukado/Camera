@@ -34,7 +34,7 @@
   .t { position: relative; }
   .t img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; border-radius: 4px; }
   .t span { position: absolute; top: 2px; left: 2px; background: rgba(0,0,0,.65); font-size: 12px; padding: 1px 6px; border-radius: 8px; }
-  .t button { position: absolute; top: 2px; right: 2px; width: 26px; height: 26px; border-radius: 50%; border: 0; background: rgba(0,0,0,.75); color: #fff; font-size: 15px; padding: 0; }
+  .t button { position: absolute; top: 2px; right: 2px; width: 30px; height: 30px; border-radius: 50%; border: 0; background: rgba(0,0,0,.75); color: #fff; font-size: 16px; padding: 0; }
   #msg { padding: 10px 16px; font-size: 15px; line-height: 1.6; min-height: 2em; }
   .ok { color: #7ee787; }
   .err { color: #ff7b72; }
@@ -45,6 +45,15 @@
   #setup input { width: 100%; padding: 12px; font-size: 17px; border-radius: 10px; border: 1px solid #555; background: #111; color: #fff; }
   #setup button { margin-top: 24px; width: 100%; padding: 14px; font-size: 17px; border: 0; border-radius: 12px; background: #1a73e8; color: #fff; }
   #setupMsg { margin-top: 12px; }
+  /* 画面内の確認ダイアログ（iPhone標準の確認画面はカメラが止まるため使わない） */
+  #dlg { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: none; align-items: center; justify-content: center; z-index: 50; }
+  #dlg .box { width: min(86vw, 360px); background: #222; border-radius: 16px; padding: 20px; text-align: center; }
+  #dlg img { width: 120px; height: 120px; object-fit: cover; border-radius: 8px; display: none; margin: 0 auto 12px; }
+  #dlg p { margin: 0 0 18px; font-size: 16px; line-height: 1.6; }
+  #dlg .btns { display: flex; gap: 10px; }
+  #dlg button { flex: 1; padding: 14px; font-size: 16px; border: 0; border-radius: 12px; }
+  #dlgNo { background: #444; color: #fff; }
+  #dlgYes { background: #c62828; color: #fff; font-weight: 700; }
 </style>
 </head>
 <body>
@@ -79,6 +88,17 @@
   <div id="msg">カメラを起動しています…</div>
 </section>
 
+<div id="dlg" role="dialog" aria-modal="true">
+  <div class="box">
+    <img id="dlgImg" alt="">
+    <p id="dlgText"></p>
+    <div class="btns">
+      <button id="dlgNo">やめる</button>
+      <button id="dlgYes">削除する</button>
+    </div>
+  </div>
+</div>
+
 <script>
   const API = 'https://script.google.com/macros/s/AKfycbwjRrZqs0XHFISQoIV6ewMN8NPKPPyau6P5B2KgkwUoXnD8RdmF2z3lg5_3TNdpkCmy_Q/exec';
   const MAX = 10;
@@ -109,6 +129,38 @@
     crypto.getRandomValues(a);
     return Array.from(a).map(b => ('0' + b.toString(16)).slice(-2)).join('');
   }
+
+  /* ---------- 画面内の確認ダイアログ ---------- */
+  let dlgResolve = null;
+  function ask(text, yesLabel, imgUrl) {
+    return new Promise(function (resolve) {
+      dlgResolve = resolve;
+      $('dlgText').textContent = text;
+      $('dlgYes').textContent = yesLabel || 'はい';
+      const img = $('dlgImg');
+      if (imgUrl) { img.src = imgUrl; img.style.display = 'block'; } else { img.removeAttribute('src'); img.style.display = 'none'; }
+      $('dlg').style.display = 'flex';
+    });
+  }
+  function closeDlg(result) {
+    $('dlg').style.display = 'none';
+    const r = dlgResolve;
+    dlgResolve = null;
+    if (r) r(result);
+    resumeVideo();
+  }
+  $('dlgYes').onclick = function () { closeDlg(true); };
+  $('dlgNo').onclick = function () { closeDlg(false); };
+
+  /* ---------- カメラ映像が止まっていたら再開 ---------- */
+  function resumeVideo() {
+    if ($('main').style.display === 'none') return;
+    const live = stream && stream.getVideoTracks().some(function (t) { return t.readyState === 'live'; });
+    if (!live) { startCamera(); return; }
+    if (v.paused) { const p = v.play(); if (p && p.catch) p.catch(function () {}); }
+  }
+  document.addEventListener('touchend', function () { resumeVideo(); }, { passive: true });
+  setInterval(function () { if (document.visibilityState === 'visible') resumeVideo(); }, 2000);
 
   function blobToDataURL(b) {
     if (typeof b === 'string') return Promise.resolve(b);
@@ -179,7 +231,6 @@
     if (e.touches.length < 2) pinchStartDist = 0;
   });
 
-  // Safariでページ全体が拡大されるのを防ぐ
   document.addEventListener('gesturestart', function (e) { e.preventDefault(); });
 
   /* ---------- 送信待ちの保管（端末内） ---------- */
@@ -358,8 +409,11 @@
     }
   };
 
-  $('toSetup').onclick = function () {
-    if (shots.length && !confirm('撮影中の写真は消えます。設定画面に移りますか？')) return;
+  $('toSetup').onclick = async function () {
+    if (shots.length) {
+      const ok = await ask('撮影中の写真（' + shots.length + '枚）は消えます。設定画面に移りますか？', '移る');
+      if (!ok) return;
+    }
     shots.forEach(function (s) { URL.revokeObjectURL(s.url); });
     shots = [];
     render();
@@ -368,9 +422,13 @@
 
   /* ---------- カメラ ---------- */
   let stream = null;
+  let starting = false;
 
   async function startCamera() {
+    if (starting) return;
+    starting = true;
     try {
+      stopCamera();
       stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 4032 }, height: { ideal: 3024 } },
         audio: false
@@ -383,6 +441,8 @@
         : '撮影できます。最大10枚まで撮れます。', useMem ? 'err' : '');
     } catch (e) {
       msg('カメラを起動できませんでした（' + e.name + '）。端末の設定でブラウザのカメラを「許可」にしてください。', 'err');
+    } finally {
+      starting = false;
     }
   }
 
@@ -395,10 +455,7 @@
     if (document.visibilityState === 'visible') {
       kick();
       updateWake();
-      if ($('main').style.display !== 'none') {
-        const live = stream && stream.getVideoTracks().some(function (t) { return t.readyState === 'live'; });
-        if (!live) startCamera();
-      }
+      resumeVideo();
     }
   });
 
@@ -418,19 +475,19 @@
   let capturing = false;
   $('shutter').onclick = function () {
     if (capturing || shots.length >= MAX) return;
+    resumeVideo();
     const w = v.videoWidth, h = v.videoHeight;
     if (!w) return;
     capturing = true;
-    const side = Math.min(w, h) / zoom;          // ズーム分だけ中央を小さく切り抜く
+    const side = Math.min(w, h) / zoom;
     const sx = (w - side) / 2;
     const sy = (h - side) / 2;
-    const out = SIZE;
     const c = document.createElement('canvas');
-    c.width = out;
-    c.height = out;
+    c.width = SIZE;
+    c.height = SIZE;
     const ctx = c.getContext('2d');
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(v, sx, sy, side, side, 0, 0, out, out);
+    ctx.drawImage(v, sx, sy, side, side, 0, 0, SIZE, SIZE);
     const f = $('flash');
     f.style.opacity = '0.7';
     setTimeout(function () { f.style.opacity = '0'; }, 80);
@@ -441,6 +498,18 @@
       render();
     }, 'image/jpeg', QUALITY);
   };
+
+  async function removeShot(i) {
+    const s = shots[i];
+    if (!s) return;
+    const ok = await ask((i + 1) + '枚目を削除しますか？', '削除する', s.url);
+    if (!ok) return;
+    const idx = shots.indexOf(s);
+    if (idx === -1) return;
+    shots.splice(idx, 1);
+    URL.revokeObjectURL(s.url);
+    render();
+  }
 
   function render() {
     const box = $('thumbs');
@@ -455,13 +524,7 @@
       const x = document.createElement('button');
       x.textContent = '×';
       x.setAttribute('aria-label', (i + 1) + '枚目を削除');
-      x.onclick = function () {
-        if (confirm((i + 1) + '枚目を削除しますか？')) {
-          URL.revokeObjectURL(s.url);
-          shots.splice(i, 1);
-          render();
-        }
-      };
+      x.onclick = function () { removeShot(i); };
       d.appendChild(img);
       d.appendChild(n);
       d.appendChild(x);
