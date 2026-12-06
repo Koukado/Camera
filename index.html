@@ -35,6 +35,8 @@
   .t img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; border-radius: 4px; }
   .t span { position: absolute; top: 2px; left: 2px; background: rgba(0,0,0,.65); font-size: 12px; padding: 1px 6px; border-radius: 8px; }
   .t button { position: absolute; top: 2px; right: 2px; width: 30px; height: 30px; border-radius: 50%; border: 0; background: rgba(0,0,0,.75); color: #fff; font-size: 16px; padding: 0; }
+  #ver { color: #888; font-size: 11px; margin-left: 6px; }
+  #undo { display: none; margin: 0 16px 8px; padding: 12px; width: calc(100% - 32px); border: 1px solid #888; border-radius: 10px; background: #222; color: #fff; font-size: 15px; }
   #msg { padding: 10px 16px; font-size: 15px; line-height: 1.6; min-height: 2em; }
   .ok { color: #7ee787; }
   .err { color: #ff7b72; }
@@ -69,7 +71,7 @@
 
 <section id="main" style="display:none">
   <header>
-    <span id="who"></span>
+    <span><span id="who"></span><span id="ver">v1206</span></span>
     <button id="toSetup">設定</button>
   </header>
   <div id="queue" class="idle"><span id="qText">送信待ちはありません</span><button id="qRetry">今すぐ再送信</button></div>
@@ -85,6 +87,7 @@
     <button id="save" disabled>保存して<br>次へ</button>
   </div>
   <div id="thumbs"></div>
+  <button id="undo">元に戻す</button>
   <div id="msg">カメラを起動しています…</div>
 </section>
 
@@ -110,7 +113,15 @@
 
   const $ = id => document.getElementById(id);
   const v = $('v');
+  window.addEventListener('error', function (e) {
+    try { $('msg').textContent = 'エラー（管理者に画面を送ってください）：' + (e.message || e); $('msg').className = 'err'; } catch (x) {}
+  });
+  window.addEventListener('unhandledrejection', function (e) {
+    try { $('msg').textContent = 'エラー（管理者に画面を送ってください）：' + ((e.reason && e.reason.message) || e.reason); $('msg').className = 'err'; } catch (x) {}
+  });
   let shots = []; // { blob, url, t }
+  let stream = null;
+  let starting = false;
 
   function load(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
   function store(k, val) { try { localStorage.setItem(k, val); } catch (e) {} }
@@ -155,8 +166,9 @@
   /* ---------- カメラ映像が止まっていたら再開 ---------- */
   function resumeVideo() {
     if ($('main').style.display === 'none') return;
+    if (starting) return;
     const live = stream && stream.getVideoTracks().some(function (t) { return t.readyState === 'live'; });
-    if (!live) { startCamera(); return; }
+    if (!live) { if (document.visibilityState === 'visible') startCamera(); return; }
     if (v.paused) { const p = v.play(); if (p && p.catch) p.catch(function () {}); }
   }
   document.addEventListener('touchend', function () { resumeVideo(); }, { passive: true });
@@ -414,6 +426,7 @@
       const ok = await ask('撮影中の写真（' + shots.length + '枚）は消えます。設定画面に移りますか？', '移る');
       if (!ok) return;
     }
+    clearUndo();
     shots.forEach(function (s) { URL.revokeObjectURL(s.url); });
     shots = [];
     render();
@@ -421,8 +434,6 @@
   };
 
   /* ---------- カメラ ---------- */
-  let stream = null;
-  let starting = false;
 
   async function startCamera() {
     if (starting) return;
@@ -499,17 +510,34 @@
     }, 'image/jpeg', QUALITY);
   };
 
-  async function removeShot(i) {
+  // 削除は確認画面を出さずにすぐ消し、5秒間「元に戻す」を表示する
+  let undoItem = null;
+  let undoTimer = null;
+  function clearUndo() {
+    if (undoTimer) { clearTimeout(undoTimer); undoTimer = null; }
+    if (undoItem) { URL.revokeObjectURL(undoItem.s.url); undoItem = null; }
+    $('undo').style.display = 'none';
+  }
+  function removeShot(i) {
     const s = shots[i];
     if (!s) return;
-    const ok = await ask((i + 1) + '枚目を削除しますか？', '削除する', s.url);
-    if (!ok) return;
-    const idx = shots.indexOf(s);
-    if (idx === -1) return;
-    shots.splice(idx, 1);
-    URL.revokeObjectURL(s.url);
+    clearUndo();
+    shots.splice(i, 1);
+    undoItem = { s: s, i: i };
+    $('undo').textContent = (i + 1) + '枚目を削除しました。元に戻す';
+    $('undo').style.display = 'block';
+    undoTimer = setTimeout(clearUndo, 5000);
     render();
+    resumeVideo();
   }
+  $('undo').onclick = function () {
+    if (!undoItem || shots.length >= MAX) { clearUndo(); return; }
+    shots.splice(Math.min(undoItem.i, shots.length), 0, undoItem.s);
+    undoItem = null;
+    if (undoTimer) { clearTimeout(undoTimer); undoTimer = null; }
+    $('undo').style.display = 'none';
+    render();
+  };
 
   function render() {
     const box = $('thumbs');
@@ -557,6 +585,7 @@
       $('save').disabled = false;
       return;
     }
+    clearUndo();
     const n = shots.length;
     shots.forEach(function (s) { URL.revokeObjectURL(s.url); });
     shots = [];
